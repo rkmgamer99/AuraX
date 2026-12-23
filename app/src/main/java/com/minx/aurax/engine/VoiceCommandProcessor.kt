@@ -7,14 +7,19 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.ContactsContract
 import android.provider.Settings
-import android.telecom.TelecomManager
 import com.minx.aurax.data.AuraPreferences
 import com.minx.aurax.receiver.AuraDeviceAdminReceiver
 import java.util.Locale
 
 sealed class CommandActionResult {
-    data class SpokenResponse(val text: String, val shouldSpeak: Boolean = true) : CommandActionResult()
-    data class CallTriggered(val contactName: String, val phoneNumber: String, val messageToSpeak: String) : CommandActionResult()
+    data class SilentDone(val statusText: String) : CommandActionResult()
+    data class SpokenResponse(val text: String, val shouldSpeak: Boolean) : CommandActionResult()
+    data class ReplyLastMessage(val customReply: String?) : CommandActionResult()
+    data class CallTriggered(
+        val contactName: String,
+        val phoneNumber: String,
+        val messageToSpeak: String
+    ) : CommandActionResult()
     data class NeedsPermission(val text: String) : CommandActionResult()
 }
 
@@ -47,33 +52,49 @@ class VoiceCommandProcessor(
         val lower = text.lowercase(Locale.getDefault())
 
         if (lower.isEmpty()) {
-            return CommandActionResult.SpokenResponse("Ji ${prefs.ownerName}, boliye main kya karun?")
+            return CommandActionResult.SilentDone("Listening...")
         }
 
-        // 1. Screen Lock Command
-        if (lower.contains("screen lock") || lower.contains("phone lock") || lower.contains("स्क्रीन लॉक") || lower.contains("फोन लॉक")) {
+        // 1. "Isko reply kar do" / Reply command
+        if (lower.contains("reply kar") || lower.contains("रिप्लाई कर") ||
+            lower.contains("isko reply") || lower.contains("reply bhej") ||
+            lower.startsWith("reply ")
+        ) {
+            val customReply = extractCustomReplyText(text, lower)
+            return CommandActionResult.ReplyLastMessage(customReply)
+        }
+
+        // 2. Screen Lock Command
+        if (lower.contains("screen lock") || lower.contains("phone lock") ||
+            lower.contains("स्क्रीन लॉक") || lower.contains("फोन लॉक")
+        ) {
             return lockDeviceScreen()
         }
 
-        // 2. SIM Call with Assistant Message (e.g. "Papa ko phone laga ke bolo dukan aane ke liye")
-        if (lower.contains("phone laga") || lower.contains("call kar") || lower.contains("फ़ोन लगा") || lower.contains("कॉल कर") || lower.startsWith("call ")) {
+        // 3. Smart SIM Call with Assistant Message
+        if (lower.contains("phone laga") || lower.contains("call kar") ||
+            lower.contains("फ़ोन लगा") || lower.contains("कॉल कर") ||
+            lower.startsWith("call ")
+        ) {
             return handleSmartCallCommand(text, lower)
         }
 
-        // 3. Instagram Profile Search
-        if (lower.contains("instagram") && (lower.contains("profile") || lower.contains("id") || lower.contains("प्रोफाइल"))) {
+        // 4. Instagram Profile Search
+        if (lower.contains("instagram") &&
+            (lower.contains("profile") || lower.contains("id") || lower.contains("प्रोफाइल"))
+        ) {
             val username = extractInstagramUsername(lower)
             return openInstagramProfile(username)
         }
 
-        // 4. Connectivity Controls
+        // 5. Connectivity Controls (Silent)
         if (lower.contains("wifi") || lower.contains("wi-fi") || lower.contains("वाईफाई")) {
             openIntentSafely(Intent(Settings.ACTION_WIFI_SETTINGS))
-            return CommandActionResult.SpokenResponse("Wi-Fi settings khol raha hoon.")
+            return actionDone("Wi-Fi settings opened")
         }
         if (lower.contains("bluetooth") || lower.contains("ब्लूटूथ")) {
             openIntentSafely(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-            return CommandActionResult.SpokenResponse("Bluetooth settings khol raha hoon.")
+            return actionDone("Bluetooth settings opened")
         }
         if (lower.contains("hotspot") || lower.contains("हॉटस्पॉट")) {
             val intent = Intent().apply {
@@ -82,14 +103,14 @@ class VoiceCommandProcessor(
             }
             return try {
                 context.startActivity(intent)
-                CommandActionResult.SpokenResponse("Hotspot settings khol raha hoon.")
-            } catch (e: Exception) {
+                actionDone("Hotspot settings opened")
+            } catch (_: Exception) {
                 openIntentSafely(Intent(Settings.ACTION_WIRELESS_SETTINGS))
-                CommandActionResult.SpokenResponse("Network settings khol diya hai.")
+                actionDone("Network settings opened")
             }
         }
 
-        // 5. Common Apps Launcher
+        // 6. Common Apps Launcher (Silent)
         if (lower.contains("youtube") || lower.contains("यूट्यूब")) {
             return launchAppByPackage("com.google.android.youtube", "YouTube")
         }
@@ -100,27 +121,49 @@ class VoiceCommandProcessor(
             return launchAppByPackage("com.whatsapp", "WhatsApp")
         }
         if (lower.contains("free fire") || lower.contains("फ्री फायर")) {
-            val launched = launchAppByPackage("com.dts.freefiremax", "Free Fire MAX")
-            return if (launched is CommandActionResult.SpokenResponse && launched.text.contains("nahi mila")) {
+            val max = launchAppByPackage("com.dts.freefiremax", "Free Fire MAX")
+            return if (max is CommandActionResult.SilentDone && max.statusText.contains("not found")) {
                 launchAppByPackage("com.dts.freefireth", "Free Fire")
-            } else launched
+            } else max
         }
         if (lower.contains("spotify") || lower.contains("स्पॉटिफाई")) {
             return launchAppByPackage("com.spotify.music", "Spotify")
         }
         if (lower.contains("camera") || lower.contains("कैमरा")) {
             openIntentSafely(Intent("android.media.action.STILL_IMAGE_CAMERA"))
-            return CommandActionResult.SpokenResponse("Camera khol raha hoon.")
+            return actionDone("Camera opened")
         }
         if (lower.contains("settings") || lower.contains("सेटिंग्स")) {
             openIntentSafely(Intent(Settings.ACTION_SETTINGS))
-            return CommandActionResult.SpokenResponse("Settings khol raha hoon.")
+            return actionDone("Settings opened")
         }
 
-        // 6. Default Smart Reply
-        return CommandActionResult.SpokenResponse(
-            "Maine suna: \"$text\". Abhi aap mujhe YouTube, Instagram, Call, Screen Lock, ya Translation ke liye bol sakte hain."
-        )
+        // 7. Silent fallback (no unwanted chatter)
+        return CommandActionResult.SilentDone("Command heard: $text")
+    }
+
+    private fun actionDone(message: String): CommandActionResult {
+        return if (prefs.speakActionConfirmations) {
+            CommandActionResult.SpokenResponse(message, shouldSpeak = true)
+        } else {
+            CommandActionResult.SilentDone(message)
+        }
+    }
+
+    private fun extractCustomReplyText(original: String, lower: String): String? {
+        val marker = when {
+            lower.contains("bolo ki") -> "bolo ki"
+            lower.contains("bolo") -> "bolo"
+            lower.contains("बोलो") -> "बोलो"
+            lower.contains("likho") -> "likho"
+            lower.contains("send") -> "send"
+            else -> null
+        } ?: return null
+
+        val idx = lower.indexOf(marker)
+        if (idx == -1) return null
+        val extracted = original.substring(idx + marker.length).trim()
+        return extracted.ifBlank { null }
     }
 
     private fun lockDeviceScreen(): CommandActionResult {
@@ -128,15 +171,18 @@ class VoiceCommandProcessor(
         val adminComponent = ComponentName(context, AuraDeviceAdminReceiver::class.java)
         return if (dpm.isAdminActive(adminComponent)) {
             dpm.lockNow()
-            CommandActionResult.SpokenResponse("Screen lock kar diya hai.", shouldSpeak = false)
+            CommandActionResult.SilentDone("Screen locked")
         } else {
             val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
                 putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
-                putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "AuraX ko voice se screen lock karne ki permission dein.")
+                putExtra(
+                    DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "AuraX ko voice se screen lock karne ki permission dein."
+                )
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             openIntentSafely(intent)
-            CommandActionResult.NeedsPermission("Screen lock ke liye pehle AuraX Device Admin activate karein.")
+            CommandActionResult.NeedsPermission("Screen lock ke liye Device Admin allow karein.")
         }
     }
 
@@ -145,12 +191,16 @@ class VoiceCommandProcessor(
             lower.contains("papa") || lower.contains("पापा") -> "Papa"
             lower.contains("mummy") || lower.contains("मम्मी") -> "Mummy"
             else -> {
-                lower.substringBefore("ko").substringAfter("call").trim()
+                lower.substringBefore("ko")
+                    .substringAfter("call")
+                    .substringAfter("phone laga")
+                    .trim()
                     .ifEmpty { "Papa" }
             }
         }
 
         val customPart = when {
+            lower.contains("bolo ki") -> originalText.substringAfter("bolo ki", "").trim()
             lower.contains("bolo") -> originalText.substringAfter("bolo", "").trim()
             lower.contains("बोलो") -> originalText.substringAfter("बोलो", "").trim()
             lower.contains("kehna") -> originalText.substringAfter("kehna", "").trim()
@@ -165,7 +215,7 @@ class VoiceCommandProcessor(
 
         val number = findContactNumber(contactQuery)
         if (number.isNullOrEmpty()) {
-            return CommandActionResult.SpokenResponse("$contactQuery ka number contacts mein nahi mila.")
+            return CommandActionResult.SilentDone("$contactQuery number not found")
         }
 
         return try {
@@ -175,10 +225,10 @@ class VoiceCommandProcessor(
             }
             context.startActivity(callIntent)
             CommandActionResult.CallTriggered(contactQuery, number, assistantScript)
-        } catch (e: SecurityException) {
-            CommandActionResult.NeedsPermission("Calling permission allow karein taaki AuraX call laga sake.")
-        } catch (e: Exception) {
-            CommandActionResult.SpokenResponse("Call lagane mein error aaya.")
+        } catch (_: SecurityException) {
+            CommandActionResult.NeedsPermission("Calling permission allow karein.")
+        } catch (_: Exception) {
+            CommandActionResult.SilentDone("Call failed")
         }
     }
 
@@ -191,12 +241,13 @@ class VoiceCommandProcessor(
             )
             val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
             val selectionArgs = arrayOf("%$nameQuery%")
-            context.contentResolver.query(uri, projection, selection, selectionArgs, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    cursor.getString(1)?.replace(" ", "")
-                } else null
-            }
-        } catch (e: SecurityException) {
+            context.contentResolver.query(uri, projection, selection, selectionArgs, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(1)?.replace(" ", "")
+                    } else null
+                }
+        } catch (_: SecurityException) {
             null
         }
     }
@@ -228,13 +279,13 @@ class VoiceCommandProcessor(
         }
         return try {
             context.startActivity(intent)
-            CommandActionResult.SpokenResponse("$username ka Instagram profile khol raha hoon.")
-        } catch (e: Exception) {
+            actionDone("Instagram profile opened: $username")
+        } catch (_: Exception) {
             val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com/$username")).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             openIntentSafely(webIntent)
-            CommandActionResult.SpokenResponse("$username ka Instagram profile browser mein khol raha hoon.")
+            actionDone("Instagram profile opened in browser: $username")
         }
     }
 
@@ -243,9 +294,9 @@ class VoiceCommandProcessor(
         return if (launchIntent != null) {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(launchIntent)
-            CommandActionResult.SpokenResponse("$displayName khol raha hoon.")
+            actionDone("$displayName opened")
         } else {
-            CommandActionResult.SpokenResponse("$displayName is phone mein nahi mila.")
+            CommandActionResult.SilentDone("$displayName not found")
         }
     }
 
