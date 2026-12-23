@@ -2,6 +2,9 @@ package com.minx.aurax.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 
 enum class BackgroundTheme(val id: String, val displayName: String) {
     SNOWFALL("snowfall", "3D Snowfall"),
@@ -24,23 +27,36 @@ enum class VoicePreset(
     val displayName: String,
     val pitch: Float,
     val speechRate: Float,
-    val languageTag: String
+    val languageTag: String,
+    val isFemale: Boolean
 ) {
-    SWEET_FEMALE_HI("sweet_female_hi", "Aria (Sweet Female Hindi)", 1.18f, 0.96f, "hi-IN"),
-    CALM_FEMALE_EN("calm_female_en", "Nova (Calm Female English)", 1.08f, 0.98f, "en-IN"),
-    NATURAL_MALE_HI("natural_male_hi", "Arjun (Natural Male Hindi)", 0.88f, 0.97f, "hi-IN"),
-    DEEP_MALE_EN("deep_male_en", "Orion (Deep Male English)", 0.78f, 0.94f, "en-IN"),
-    KID_VOICE("kid_voice", "Chintu (Playful Kid Voice)", 1.48f, 1.08f, "hi-IN"),
-    ROBOT_AI("robot_ai", "AuraX Core (Futuristic AI)", 0.95f, 1.02f, "en-IN"),
-    BENGALI_FEMALE("bengali_female", "Riya (Bengali Female)", 1.12f, 0.96f, "bn-IN"),
-    STUDIO_MALE("studio_male", "Kabir (Studio Narrator)", 0.82f, 0.92f, "hi-IN");
+    SWEET_ARIA_HI("sweet_aria_hi", "Aria (Sweet Girl Hindi)", 1.15f, 0.96f, "hi-IN", true),
+    NATURAL_PRIYA_HI("natural_priya_hi", "Priya (Soft Natural Hindi)", 1.08f, 0.94f, "hi-IN", true),
+    CUTE_ANANYA_HI("cute_ananya_hi", "Ananya (Cute Bright Hindi)", 1.22f, 0.98f, "hi-IN", true),
+    CALM_KAVYA_HI("calm_kavya_hi", "Kavya (Warm Calm Hindi)", 1.02f, 0.93f, "hi-IN", true),
+    NATURAL_RIYA_BN("natural_riya_bn", "Riya (Sweet Bengali Girl)", 1.12f, 0.95f, "bn-IN", true),
+    SOFT_MISHTI_BN("soft_mishti_bn", "Mishti (Natural Bengali Girl)", 1.18f, 0.94f, "bn-IN", true),
+    CALM_NOVA_EN("calm_nova_en", "Nova (Natural English Girl)", 1.08f, 0.97f, "en-IN", true),
+    SWEET_ZARA_EN("sweet_zara_en", "Zara (Sweet English Girl)", 1.16f, 0.96f, "en-IN", true),
+    NATURAL_ARJUN_HI("natural_arjun_hi", "Arjun (Natural Male Hindi)", 0.90f, 0.96f, "hi-IN", false),
+    DEEP_KABIR_HI("deep_kabir_hi", "Kabir (Studio Male Hindi)", 0.82f, 0.93f, "hi-IN", false),
+    ORION_EN("orion_en", "Orion (Calm Male English)", 0.84f, 0.95f, "en-IN", false),
+    KID_CHINTU("kid_chintu", "Chintu (Playful Cute Voice)", 1.30f, 1.04f, "hi-IN", true);
 
     companion object {
         fun fromId(id: String?): VoicePreset {
-            return entries.firstOrNull { it.id == id } ?: SWEET_FEMALE_HI
+            return entries.firstOrNull { it.id == id } ?: SWEET_ARIA_HI
         }
     }
 }
+
+data class SavedVoiceProfile(
+    val id: String,
+    val name: String,
+    val fingerprint: String,
+    val isOwner: Boolean,
+    val createdAt: Long
+)
 
 class AuraPreferences(context: Context) {
 
@@ -48,7 +64,7 @@ class AuraPreferences(context: Context) {
         context.getSharedPreferences("aurax_prefs", Context.MODE_PRIVATE)
 
     var ownerName: String
-        get() = prefs.getString(KEY_OWNER_NAME, "Musarof Hussain") ?: "Musarof Hussain"
+        get() = prefs.getString(KEY_OWNER_NAME, "Owner") ?: "Owner"
         set(value) = prefs.edit().putString(KEY_OWNER_NAME, value).apply()
 
     var backgroundTheme: BackgroundTheme
@@ -56,20 +72,31 @@ class AuraPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_BG_THEME, value.id).apply()
 
     var voicePreset: VoicePreset
-        get() = VoicePreset.fromId(prefs.getString(KEY_VOICE_PRESET, VoicePreset.SWEET_FEMALE_HI.id))
+        get() = VoicePreset.fromId(prefs.getString(KEY_VOICE_PRESET, VoicePreset.SWEET_ARIA_HI.id))
         set(value) = prefs.edit().putString(KEY_VOICE_PRESET, value.id).apply()
 
+    // Core Switches (ON/OFF)
     var wakeWordEnabled: Boolean
         get() = prefs.getBoolean(KEY_WAKE_WORD_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_ENABLED, value).apply()
 
     var floatingMicEnabled: Boolean
-        get() = prefs.getBoolean(KEY_FLOATING_MIC_ENABLED, false)
+        get() = prefs.getBoolean(KEY_FLOATING_MIC_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_FLOATING_MIC_ENABLED, value).apply()
 
     var autoReplyEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_REPLY_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_REPLY_ENABLED, value).apply()
+
+    // Default FALSE: app kholne par "YouTube khol raha hoon" na bole
+    var speakActionConfirmations: Boolean
+        get() = prefs.getBoolean(KEY_SPEAK_CONFIRMATIONS, false)
+        set(value) = prefs.edit().putBoolean(KEY_SPEAK_CONFIRMATIONS, value).apply()
+
+    // Default TRUE: "tang-tatang" beep sound poori tarah band rakhe
+    var silenceBeepSounds: Boolean
+        get() = prefs.getBoolean(KEY_SILENCE_BEEPS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SILENCE_BEEPS, value).apply()
 
     var autoReplyMessage: String
         get() = prefs.getString(
@@ -77,10 +104,6 @@ class AuraPreferences(context: Context) {
             "Namaste, main $ownerName ka AuraX assistant hoon. Abhi woh busy hain, jaldi reply karenge."
         ) ?: "Abhi busy hoon, jaldi reply karunga."
         set(value) = prefs.edit().putString(KEY_AUTO_REPLY_MSG, value).apply()
-
-    var silenceBeepSounds: Boolean
-        get() = prefs.getBoolean(KEY_SILENCE_BEEPS, true)
-        set(value) = prefs.edit().putBoolean(KEY_SILENCE_BEEPS, value).apply()
 
     // Translation Languages
     var sourceLanguage: String
@@ -91,7 +114,7 @@ class AuraPreferences(context: Context) {
         get() = prefs.getString(KEY_TGT_LANG, "en") ?: "en"
         set(value) = prefs.edit().putString(KEY_TGT_LANG, value).apply()
 
-    // Security: PIN Lock
+    // Security: 6-Digit Screen Lock style PIN
     var appPin: String
         get() = prefs.getString(KEY_APP_PIN, "") ?: ""
         set(value) = prefs.edit().putString(KEY_APP_PIN, value).apply()
@@ -100,14 +123,79 @@ class AuraPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_PIN_ENABLED, false) && appPin.length == 6
         set(value) = prefs.edit().putBoolean(KEY_PIN_ENABLED, value).apply()
 
-    // Security: 5-Second Voice Lock Profile
+    // Security: Multi-User 5-Second Voice Profiles (Owner + Friends)
     var voiceLockEnabled: Boolean
-        get() = prefs.getBoolean(KEY_VOICE_LOCK_ENABLED, false)
+        get() = prefs.getBoolean(KEY_VOICE_LOCK_ENABLED, false) && getVoiceProfiles().isNotEmpty()
         set(value) = prefs.edit().putBoolean(KEY_VOICE_LOCK_ENABLED, value).apply()
 
     var enrolledVoiceFingerprint: String
         get() = prefs.getString(KEY_VOICE_FINGERPRINT, "") ?: ""
         set(value) = prefs.edit().putString(KEY_VOICE_FINGERPRINT, value).apply()
+
+    fun getVoiceProfiles(): List<SavedVoiceProfile> {
+        val raw = prefs.getString(KEY_VOICE_PROFILES_JSON, "[]") ?: "[]"
+        val list = mutableListOf<SavedVoiceProfile>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(
+                    SavedVoiceProfile(
+                        id = obj.optString("id", UUID.randomUUID().toString()),
+                        name = obj.optString("name", "User"),
+                        fingerprint = obj.optString("fingerprint", ""),
+                        isOwner = obj.optBoolean("isOwner", false),
+                        createdAt = obj.optLong("createdAt", 0L)
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    fun addVoiceProfile(name: String, fingerprint: String, isOwner: Boolean): SavedVoiceProfile {
+        val existing = getVoiceProfiles().toMutableList()
+        val profile = SavedVoiceProfile(
+            id = UUID.randomUUID().toString(),
+            name = name.trim().ifEmpty { if (isOwner) ownerName else "Friend" },
+            fingerprint = fingerprint,
+            isOwner = isOwner,
+            createdAt = System.currentTimeMillis()
+        )
+        existing.add(profile)
+        saveVoiceProfiles(existing)
+        if (isOwner) {
+            ownerName = profile.name
+            enrolledVoiceFingerprint = fingerprint
+        }
+        voiceLockEnabled = true
+        return profile
+    }
+
+    fun removeVoiceProfile(profileId: String) {
+        val updated = getVoiceProfiles().filterNot { it.id == profileId }
+        saveVoiceProfiles(updated)
+        if (updated.isEmpty()) {
+            enrolledVoiceFingerprint = ""
+            voiceLockEnabled = false
+        }
+    }
+
+    private fun saveVoiceProfiles(list: List<SavedVoiceProfile>) {
+        val arr = JSONArray()
+        for (p in list) {
+            val obj = JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("fingerprint", p.fingerprint)
+                put("isOwner", p.isOwner)
+                put("createdAt", p.createdAt)
+            }
+            arr.put(obj)
+        }
+        prefs.edit().putString(KEY_VOICE_PROFILES_JSON, arr.toString()).apply()
+    }
 
     // Gmail SMTP OTP Recovery
     var recoveryGmail: String
@@ -129,11 +217,6 @@ class AuraPreferences(context: Context) {
     var pendingOtpExpiry: Long
         get() = prefs.getLong(KEY_PENDING_OTP_EXPIRY, 0L)
         set(value) = prefs.edit().putLong(KEY_PENDING_OTP_EXPIRY, value).apply()
-
-    // Optional Cloud Calling API (empty by default - free SIM call mode active)
-    var cloudCallApiKey: String
-        get() = prefs.getString(KEY_CLOUD_API_KEY, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_CLOUD_API_KEY, value).apply()
 
     fun saveOtp(otp: String, validMinutes: Long = 10) {
         pendingOtp = otp
@@ -159,19 +242,20 @@ class AuraPreferences(context: Context) {
         private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
         private const val KEY_FLOATING_MIC_ENABLED = "floating_mic_enabled"
         private const val KEY_AUTO_REPLY_ENABLED = "auto_reply_enabled"
-        private const val KEY_AUTO_REPLY_MSG = "auto_reply_msg"
+        private const val KEY_SPEAK_CONFIRMATIONS = "speak_action_confirmations"
         private const val KEY_SILENCE_BEEPS = "silence_beeps"
+        private const val KEY_AUTO_REPLY_MSG = "auto_reply_msg"
         private const val KEY_SRC_LANG = "src_lang"
         private const val KEY_TGT_LANG = "tgt_lang"
         private const val KEY_APP_PIN = "app_pin"
         private const val KEY_PIN_ENABLED = "pin_enabled"
         private const val KEY_VOICE_LOCK_ENABLED = "voice_lock_enabled"
         private const val KEY_VOICE_FINGERPRINT = "voice_fingerprint"
+        private const val KEY_VOICE_PROFILES_JSON = "voice_profiles_json"
         private const val KEY_RECOVERY_GMAIL = "recovery_gmail"
         private const val KEY_SENDER_GMAIL = "sender_gmail"
         private const val KEY_SENDER_APP_PASS = "sender_app_pass"
         private const val KEY_PENDING_OTP = "pending_otp"
         private const val KEY_PENDING_OTP_EXPIRY = "pending_otp_expiry"
-        private const val KEY_CLOUD_API_KEY = "cloud_api_key"
     }
 }
