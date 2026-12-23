@@ -2,6 +2,7 @@ package com.minx.aurax.service
 
 import android.app.Notification
 import android.app.RemoteInput
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
@@ -20,7 +21,7 @@ class AuraNotificationListener : NotificationListenerService() {
         "com.discord"
     )
 
-    // Ek hi chat par baar-baar reply bhejne se rokne ke liye 30 sec cooldown
+    // Ek hi chat par baar-baar auto-reply bhejne se rokne ke liye 30 sec cooldown
     private val lastReplyTimestamps = ConcurrentHashMap<String, Long>()
     private val cooldownMs = 30_000L
 
@@ -35,33 +36,38 @@ class AuraNotificationListener : NotificationListenerService() {
             prefs = AuraPreferences(this)
         }
 
-        if (!prefs.autoReplyEnabled) return
-
         val packageName = sbn.packageName ?: return
         if (packageName !in supportedPackages) return
 
         val notification = sbn.notification ?: return
-        // Group summary notifications ignore karein
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val extras = notification.extras ?: return
         val sender = extras.getString(Notification.EXTRA_TITLE)?.trim().orEmpty()
         val messageText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-
         if (sender.isEmpty() || messageText.isEmpty()) return
+
+        val replyAction = findReplyAction(notification) ?: return
+
+        // Voice command ("Isko reply kar do") ke liye last replyable message hamesha save rakhein
+        lastSenderName = sender
+        lastMessageText = messageText
+        lastPackageName = packageName
+        lastReplyAction = replyAction
+
+        // Automatic reply sirf tab bhejein jab Auto-Reply toggle ON ho
+        if (!prefs.autoReplyEnabled) return
 
         val replyKey = "$packageName|$sender"
         val now = System.currentTimeMillis()
         val lastSent = lastReplyTimestamps[replyKey] ?: 0L
         if (now - lastSent < cooldownMs) return
 
-        val replyAction = findReplyAction(notification) ?: return
         val replyText = prefs.autoReplyMessage.ifBlank {
             "Namaste, main ${prefs.ownerName} ka AuraX assistant hoon. Abhi woh busy hain, jaldi reply karenge."
         }
 
-        val sent = sendAutoReply(replyAction, replyText)
-        if (sent) {
+        if (sendReplyAction(this, replyAction, replyText)) {
             lastReplyTimestamps[replyKey] = now
             cleanupOldEntries(now)
         }
@@ -75,28 +81,67 @@ class AuraNotificationListener : NotificationListenerService() {
         }
     }
 
-    private fun sendAutoReply(action: Notification.Action, replyMessage: String): Boolean {
-        val remoteInputs = action.remoteInputs ?: return false
-        val pendingIntent = action.actionIntent ?: return false
-
-        val intent = Intent()
-        val bundle = Bundle()
-        for (input in remoteInputs) {
-            bundle.putCharSequence(input.resultKey, replyMessage)
-        }
-        RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
-
-        return try {
-            pendingIntent.send(this, 0, intent)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     private fun cleanupOldEntries(now: Long) {
         if (lastReplyTimestamps.size > 100) {
             lastReplyTimestamps.entries.removeIf { now - it.value > cooldownMs * 4 }
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var lastReplyAction: Notification.Action? = null
+
+        @Volatile
+        var lastSenderName: String = ""
+            private set
+
+        @Volatile
+        var lastMessageText: String = ""
+            private set
+
+        @Volatile
+        var lastPackageName: String = ""
+            private set
+
+        fun replyToLastMessage(context: Context, customMessage: String?): Pair<Boolean, String> {
+            val action = lastReplyAction
+                ?: return false to "Abhi koi naya message reply ke liye available nahi hai."
+
+            val prefs = AuraPreferences(context)
+            val replyText = customMessage?.trim().takeIf { !it.isNullOrEmpty() }
+                ?: prefs.autoReplyMessage.ifBlank {
+                    "Namaste, main ${prefs.ownerName} ka AuraX assistant hoon. Abhi woh busy hain, jaldi reply karenge."
+                }
+
+            val sent = sendReplyAction(context, action, replyText)
+            return if (sent) {
+                true to "Reply sent to $lastSenderName"
+            } else {
+                false to "Reply bhejne mein error aaya."
+            }
+        }
+
+        private fun sendReplyAction(
+            context: Context,
+            action: Notification.Action,
+            replyMessage: String
+        ): Boolean {
+            val remoteInputs = action.remoteInputs ?: return false
+            val pendingIntent = action.actionIntent ?: return false
+
+            val intent = Intent()
+            val bundle = Bundle()
+            for (input in remoteInputs) {
+                bundle.putCharSequence(input.resultKey, replyMessage)
+            }
+            RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
+
+            return try {
+                pendingIntent.send(context, 0, intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 }
