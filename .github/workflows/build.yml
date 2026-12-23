@@ -1,0 +1,60 @@
+name: Build AuraX APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Compile AuraX Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 34 and Build-Tools
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build AuraX Debug APK
+        env:
+          GRADLE_OPTS: "-Xmx3072m -Dfile.encoding=UTF-8"
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename output APK to AuraX.apk
+        run: |
+          APK_FILE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "ERROR: APK file not found in app/build/outputs/apk/debug"
+            exit 1
+          fi
+          cp "$APK_FILE" AuraX.apk
+          ls -lh AuraX.apk
+
+      - name: Upload AuraX.apk Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuraX-APK
+          path: AuraX.apk
+          if-no-files-found: error
+          retention-days: 14
