@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -37,7 +38,9 @@ class AuraVoiceService : Service() {
     private var isListening = false
     private var isSpeaking = false
     private var isDestroyedFlag = false
+
     private var savedNotificationVolume: Int = -1
+    private var savedSystemVolume: Int = -1
 
     override fun onCreate() {
         super.onCreate()
@@ -74,7 +77,7 @@ class AuraVoiceService : Service() {
                 }
             }
             ACTION_TRIGGER_LISTEN -> {
-                startListening()
+                startListening(force = true)
             }
         }
         return START_STICKY
@@ -101,16 +104,16 @@ class AuraVoiceService : Service() {
 
                     override fun onError(error: Int) {
                         isListening = false
-                        restoreBeepVolume()
+                        restoreBeepVolumes()
                         if (!isDestroyedFlag && !isSpeaking && prefs.wakeWordEnabled) {
-                            val delayMs = if (error == SpeechRecognizer.ERROR_NO_MATCH) 350L else 1100L
+                            val delayMs = if (error == SpeechRecognizer.ERROR_NO_MATCH) 350L else 1200L
                             scheduleRestartListening(delayMs)
                         }
                     }
 
                     override fun onResults(results: Bundle?) {
                         isListening = false
-                        restoreBeepVolume()
+                        restoreBeepVolumes()
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val spoken = matches?.firstOrNull().orEmpty()
                         if (spoken.isNotBlank()) {
@@ -138,18 +141,39 @@ class AuraVoiceService : Service() {
         broadcastStatus("Heard: $text")
         val result = commandProcessor.processCommand(text)
         when (result) {
-            is CommandActionResult.SpokenResponse -> {
-                broadcastStatus(result.text)
-                if (result.shouldSpeak) {
-                    ttsEngine.speak(result.text, prefs.voicePreset)
-                } else {
-                    scheduleRestartListening(900L)
+            is CommandActionResult.SilentDone -> {
+                broadcastStatus(result.statusText)
+                if (prefs.wakeWordEnabled) {
+                    scheduleRestartListening(800L)
                 }
             }
+
+            is CommandActionResult.SpokenResponse -> {
+                broadcastStatus(result.text)
+                if (result.shouldSpeak && prefs.speakActionConfirmations) {
+                    ttsEngine.speak(result.text, prefs.voicePreset)
+                } else if (prefs.wakeWordEnabled) {
+                    scheduleRestartListening(800L)
+                }
+            }
+
+            is CommandActionResult.ReplyLastMessage -> {
+                val (ok, msg) = AuraNotificationListener.replyToLastMessage(this, result.customReply)
+                broadcastStatus(msg)
+                if (!ok && prefs.speakActionConfirmations) {
+                    ttsEngine.speak(msg, prefs.voicePreset)
+                } else if (prefs.wakeWordEnabled) {
+                    scheduleRestartListening(800L)
+                }
+            }
+
             is CommandActionResult.NeedsPermission -> {
                 broadcastStatus(result.text)
-                ttsEngine.speak(result.text, prefs.voicePreset)
+                if (prefs.speakActionConfirmations) {
+                    ttsEngine.speak(result.text, prefs.voicePreset)
+                }
             }
+
             is CommandActionResult.CallTriggered -> {
                 broadcastStatus("Calling ${result.contactName}...")
                 playAssistantMessageOnSpeaker(result.messageToSpeak)
@@ -158,7 +182,6 @@ class AuraVoiceService : Service() {
     }
 
     private fun playAssistantMessageOnSpeaker(message: String) {
-        // Call connect hone ke liye thoda delay (SIM call priority ke saath)
         mainHandler.postDelayed({
             try {
                 audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
@@ -179,11 +202,13 @@ class AuraVoiceService : Service() {
         }, 4500L)
     }
 
-    private fun startListening() {
-        if (isDestroyedFlag || isSpeaking || isListening || !prefs.wakeWordEnabled) return
+    private fun startListening(force: Boolean = false) {
+        if (isDestroyedFlag || isSpeaking || isListening) return
+        if (!force && !prefs.wakeWordEnabled) return
+
         mainHandler.post {
             try {
-                muteBeepIfNeeded()
+                muteBeepVolumesIfNeeded()
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(
                         RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -197,8 +222,10 @@ class AuraVoiceService : Service() {
                 isListening = true
             } catch (_: Exception) {
                 isListening = false
-                restoreBeepVolume()
-                scheduleRestartListening(1500L)
+                restoreBeepVolumes()
+                if (prefs.wakeWordEnabled) {
+                    scheduleRestartListening(1500L)
+                }
             }
         }
     }
@@ -211,7 +238,7 @@ class AuraVoiceService : Service() {
             } catch (_: Exception) {
             }
             isListening = false
-            restoreBeepVolume()
+            restoreBeepVolumes()
         }
     }
 
@@ -219,29 +246,42 @@ class AuraVoiceService : Service() {
         mainHandler.removeCallbacksAndMessages(RESTART_TOKEN)
         mainHandler.postAtTime({
             startListening()
-        }, RESTART_TOKEN, android.os.SystemClock.uptimeMillis() + delayMs)
+        }, RESTART_TOKEN, SystemClock.uptimeMillis() + delayMs)
     }
 
-    private fun muteBeepIfNeeded() {
+    private fun muteBeepVolumesIfNeeded() {
         if (!prefs.silenceBeepSounds) return
         try {
             if (savedNotificationVolume == -1) {
                 savedNotificationVolume = audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
             }
+            if (savedSystemVolume == -1) {
+                savedSystemVolume = audioManager.getStreamVolume(AudioManager.STREAM_SYSTEM)
+            }
             audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
+            audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
         } catch (_: Exception) {
         }
     }
 
-    private fun restoreBeepVolume() {
-        if (savedNotificationVolume == -1) return
+    private fun restoreBeepVolumes() {
         try {
-            audioManager.setStreamVolume(
-                AudioManager.STREAM_NOTIFICATION,
-                savedNotificationVolume,
-                0
-            )
-            savedNotificationVolume = -1
+            if (savedNotificationVolume != -1) {
+                audioManager.setStreamVolume(
+                    AudioManager.STREAM_NOTIFICATION,
+                    savedNotificationVolume,
+                    0
+                )
+                savedNotificationVolume = -1
+            }
+            if (savedSystemVolume != -1) {
+                audioManager.setStreamVolume(
+                    AudioManager.STREAM_SYSTEM,
+                    savedSystemVolume,
+                    0
+                )
+                savedSystemVolume = -1
+            }
         } catch (_: Exception) {
         }
     }
@@ -301,7 +341,7 @@ class AuraVoiceService : Service() {
     override fun onDestroy() {
         isDestroyedFlag = true
         mainHandler.removeCallbacksAndMessages(null)
-        restoreBeepVolume()
+        restoreBeepVolumes()
         speechRecognizer?.destroy()
         speechRecognizer = null
         ttsEngine.shutdown()
