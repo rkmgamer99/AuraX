@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import com.minx.aurax.data.VoicePreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +27,7 @@ class ChunkedTtsEngine(context: Context) {
     private var queueJob: Job? = null
 
     private val speechQueue = ConcurrentLinkedQueue<String>()
-    private var currentPreset: VoicePreset = VoicePreset.SWEET_FEMALE_HI
+    private var currentPreset: VoicePreset = VoicePreset.SWEET_ARIA_HI
     private var onSpeakingStateChanged: ((Boolean) -> Unit)? = null
     private var onAllFinishedCallback: (() -> Unit)? = null
 
@@ -99,8 +100,72 @@ class ChunkedTtsEngine(context: Context) {
             engine.setLanguage(Locale("hi", "IN"))
         }
 
-        engine.setPitch(preset.pitch)
-        engine.setSpeechRate(preset.speechRate)
+        // सबसे अच्छी इंसानी जैसी (Neural / Network) आवाज़ खुद चुनें
+        val bestVoice = pickBestNaturalVoice(engine, preset)
+        if (bestVoice != null) {
+            engine.voice = bestVoice
+        }
+
+        // Pitch और Speed को नेचुरल रेंज में रखें ताकि आवाज़ रोबोटिक न लगे
+        engine.setPitch(preset.pitch.coerceIn(0.80f, 1.30f))
+        engine.setSpeechRate(preset.speechRate.coerceIn(0.88f, 1.12f))
+    }
+
+    private fun pickBestNaturalVoice(engine: TextToSpeech, preset: VoicePreset): Voice? {
+        val available = engine.voices ?: return null
+        if (available.isEmpty()) return null
+
+        val targetLang = preset.languageTag.substringBefore("-").lowercase(Locale.ROOT)
+        val wantsFemale = preset.isFemale
+
+        val matchingLang = available.filter { voice ->
+            voice.locale.language.lowercase(Locale.ROOT) == targetLang
+        }
+        val pool = if (matchingLang.isNotEmpty()) matchingLang else available.toList()
+
+        // High quality + Network (Neural) + Gender preference के आधार पर स्कोरिंग
+        return pool.maxByOrNull { voice ->
+            var score = 0
+            val name = voice.name.lowercase(Locale.ROOT)
+
+            score += voice.quality
+
+            if (voice.isNetworkConnectionRequired) score += 250
+            if (name.contains("network")) score += 200
+            if (name.contains("wavenet") || name.contains("neural")) score += 300
+            if (name.contains("in-") || voice.locale.country.equals("IN", ignoreCase = true)) {
+                score += 120
+            }
+
+            val looksFemale = name.contains("female") || name.contains("hia") ||
+                name.contains("hic") || name.contains("hie") || name.contains("ena") ||
+                name.contains("enc") || name.contains("bna") || name.contains("bnb")
+            val looksMale = name.contains("male") || name.contains("hid") ||
+                name.contains("hib") || name.contains("end") || name.contains("enb")
+
+            if (wantsFemale && looksFemale) score += 180
+            if (!wantsFemale && looksMale) score += 180
+
+            if (voice.latency <= Voice.LATENCY_VERY_LOW && !voice.isNetworkConnectionRequired) {
+                score -= 40
+            }
+            score
+        }
+    }
+
+    fun getInstalledVoicesSummary(): List<String> {
+        val engine = tts ?: return emptyList()
+        return engine.voices
+            ?.filter {
+                val l = it.locale.language.lowercase(Locale.ROOT)
+                l == "hi" || l == "en" || l == "bn"
+            }
+            ?.sortedByDescending { it.quality }
+            ?.map { v ->
+                val mode = if (v.isNetworkConnectionRequired) "HD Online" else "Offline"
+                "${v.locale.displayLanguage} • ${v.name} ($mode)"
+            }
+            ?: emptyList()
     }
 
     fun speak(
