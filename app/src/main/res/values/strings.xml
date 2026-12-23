@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">AuraX</string>
+    <string name="device_admin_desc">Allows AuraX AI Assistant to lock your screen on voice command.</string>
+    <string name="notification_channel_name">AuraX Voice Assistant</string>
+    <string name="notification_channel_desc">Keeps AuraX wake-word detection and floating mic running smoothly.</string>
+    <string name="floating_mic_label">AuraX Floating Mic</string>
+</resources>
