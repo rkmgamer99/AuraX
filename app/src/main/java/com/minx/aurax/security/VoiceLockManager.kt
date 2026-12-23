@@ -5,14 +5,22 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import com.minx.aurax.data.AuraPreferences
+import com.minx.aurax.data.SavedVoiceProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-data class VoiceFingerprintResult(
+data class VoiceCaptureResult(
     val success: Boolean,
     val message: String,
+    val fingerprint: String = ""
+)
+
+data class VoiceVerifyResult(
+    val success: Boolean,
+    val message: String,
+    val matchedProfile: SavedVoiceProfile? = null,
     val matchScore: Float = 0f
 )
 
@@ -22,67 +30,103 @@ class VoiceLockManager(private val prefs: AuraPreferences) {
     private val channelConfig = AudioFormat.CHANNEL_IN_MONO
     private val audioFormat = AudioFormat.ENCODING_PCM_16BIT
 
+    /**
+     * 5-second voice sample record karta hai aur live waveform/progress callbacks bhejta hai.
+     * Profile save tabhi hoga jab Done par PIN verification/setup complete ho jaye.
+     */
     @SuppressLint("MissingPermission")
-    suspend fun recordAndEnrollVoice(durationSeconds: Int = 5): VoiceFingerprintResult =
-        withContext(Dispatchers.IO) {
-            val features = captureVoiceFeatures(durationSeconds)
-                ?: return@withContext VoiceFingerprintResult(
-                    success = false,
-                    message = "Mic record nahi ho paya. Record Audio permission check karein."
-                )
+    suspend fun recordVoiceSample(
+        durationSeconds: Int = 5,
+        onAmplitude: (Float) -> Unit = {},
+        onProgress: (Float) -> Unit = {}
+    ): VoiceCaptureResult = withContext(Dispatchers.IO) {
+        val features = captureVoiceFeatures(durationSeconds, onAmplitude, onProgress)
+            ?: return@withContext VoiceCaptureResult(
+                success = false,
+                message = "Mic record nahi ho paya. Record Audio permission check karein."
+            )
 
-            val serialized = features.joinToString(",") { "%.4f".format(it) }
-            prefs.enrolledVoiceFingerprint = serialized
-            prefs.voiceLockEnabled = true
+        val serialized = features.joinToString(",") { "%.4f".format(it) }
+        VoiceCaptureResult(
+            success = true,
+            message = "${durationSeconds}-second voice record ho gayi! Ab Done dabayein.",
+            fingerprint = serialized
+        )
+    }
 
-            VoiceFingerprintResult(
+    /**
+     * PIN setup/check pass hone ke baad recorded voice ko naam ke saath save karta hai.
+     */
+    fun saveVoiceProfile(
+        name: String,
+        fingerprint: String,
+        isOwner: Boolean
+    ): SavedVoiceProfile {
+        return prefs.addVoiceProfile(name = name, fingerprint = fingerprint, isOwner = isOwner)
+    }
+
+    /**
+     * Live awaaz ko sabhi saved profiles (Owner + Friends) se match karta hai.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun verifyVoice(
+        durationSeconds: Int = 3,
+        onAmplitude: (Float) -> Unit = {},
+        onProgress: (Float) -> Unit = {}
+    ): VoiceVerifyResult = withContext(Dispatchers.IO) {
+        val profiles = prefs.getVoiceProfiles()
+        if (profiles.isEmpty()) {
+            return@withContext VoiceVerifyResult(
+                success = false,
+                message = "Abhi koi voice profile save nahi hai."
+            )
+        }
+
+        val liveFeatures = captureVoiceFeatures(durationSeconds, onAmplitude, onProgress)
+            ?: return@withContext VoiceVerifyResult(
+                success = false,
+                message = "Mic record nahi ho paya. Dobara koshish karein."
+            )
+
+        var bestProfile: SavedVoiceProfile? = null
+        var bestScore = 0f
+
+        for (profile in profiles) {
+            val savedFeatures = profile.fingerprint.split(",").mapNotNull { it.toFloatOrNull() }
+            if (savedFeatures.size < 3) continue
+            val score = computeSimilarity(savedFeatures, liveFeatures)
+            if (score > bestScore) {
+                bestScore = score
+                bestProfile = profile
+            }
+        }
+
+        val matched = bestProfile != null && bestScore >= 0.72f
+        val percent = (bestScore * 100).toInt()
+
+        if (matched && bestProfile != null) {
+            val role = if (bestProfile.isOwner) "Owner" else "Friend"
+            VoiceVerifyResult(
                 success = true,
-                message = "Aapki ${durationSeconds}-second voice profile AuraX mein save ho gayi!",
-                matchScore = 1.0f
+                message = "Success! ${bestProfile.name} ($role) match ho gaye ($percent%).",
+                matchedProfile = bestProfile,
+                matchScore = bestScore
+            )
+        } else {
+            VoiceVerifyResult(
+                success = false,
+                message = "Voice match nahi hui ($percent%). Shor kam jagah par dobara bolein.",
+                matchScore = bestScore
             )
         }
+    }
 
     @SuppressLint("MissingPermission")
-    suspend fun verifyVoice(durationSeconds: Int = 3): VoiceFingerprintResult =
-        withContext(Dispatchers.IO) {
-            val savedRaw = prefs.enrolledVoiceFingerprint
-            if (savedRaw.isBlank()) {
-                return@withContext VoiceFingerprintResult(
-                    success = false,
-                    message = "Pehle apni 5-second voice register karein."
-                )
-            }
-
-            val savedFeatures = savedRaw.split(",").mapNotNull { it.toFloatOrNull() }
-            if (savedFeatures.size < 3) {
-                return@withContext VoiceFingerprintResult(
-                    success = false,
-                    message = "Saved voice profile corrupt hai. Dobara register karein."
-                )
-            }
-
-            val liveFeatures = captureVoiceFeatures(durationSeconds)
-                ?: return@withContext VoiceFingerprintResult(
-                    success = false,
-                    message = "Mic record nahi ho paya. Dubara koshish karein."
-                )
-
-            val similarity = computeSimilarity(savedFeatures, liveFeatures)
-            val matched = similarity >= 0.72f
-
-            VoiceFingerprintResult(
-                success = matched,
-                message = if (matched) {
-                    "Voice match ho gayi! (${(similarity * 100).toInt()}%)"
-                } else {
-                    "Voice match nahi hui (${(similarity * 100).toInt()}%). Shor kam jagah par dubara bolein."
-                },
-                matchScore = similarity
-            )
-        }
-
-    @SuppressLint("MissingPermission")
-    private fun captureVoiceFeatures(durationSeconds: Int): List<Float>? {
+    private fun captureVoiceFeatures(
+        durationSeconds: Int,
+        onAmplitude: (Float) -> Unit,
+        onProgress: (Float) -> Unit
+    ): List<Float>? {
         val minBufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
         if (minBufferSize <= 0) return null
 
@@ -95,7 +139,7 @@ class VoiceLockManager(private val prefs: AuraPreferences) {
                 audioFormat,
                 bufferSize
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return null
         }
 
@@ -139,8 +183,13 @@ class VoiceLockManager(private val prefs: AuraPreferences) {
                 if (avgFrameAmp > 350.0) voicedFrames++
                 totalFrames++
                 collected += read
+
+                val normalizedAmp = (avgFrameAmp / 6000.0).toFloat().coerceIn(0.05f, 1f)
+                val progress = (collected.toFloat() / totalSamples.toFloat()).coerceIn(0f, 1f)
+                onAmplitude(normalizedAmp)
+                onProgress(progress)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return null
         } finally {
             try {
@@ -148,6 +197,7 @@ class VoiceLockManager(private val prefs: AuraPreferences) {
             } catch (_: Exception) {
             }
             recorder.release()
+            onAmplitude(0f)
         }
 
         if (collected == 0 || totalFrames == 0) return null
@@ -174,7 +224,14 @@ class VoiceLockManager(private val prefs: AuraPreferences) {
         return (1f - weightedDiff).coerceIn(0f, 1f)
     }
 
-    fun clearVoiceProfile() {
+    fun deleteProfile(profileId: String) {
+        prefs.removeVoiceProfile(profileId)
+    }
+
+    fun clearAllProfiles() {
+        for (p in prefs.getVoiceProfiles()) {
+            prefs.removeVoiceProfile(p.id)
+        }
         prefs.enrolledVoiceFingerprint = ""
         prefs.voiceLockEnabled = false
     }
