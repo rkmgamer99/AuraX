@@ -21,15 +21,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK 34 and Build-Tools
         run: |
+          SDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "ANDROID_HOME=$SDK_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_HOME" >> $GITHUB_ENV
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
           set +o pipefail
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           set -o pipefail
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
